@@ -1,7 +1,10 @@
 // models.go
 package main
 
-import "time"
+import (
+	"database/sql/driver"
+	"time"
+)
 
 type CalendarQueryResponse struct {
 	Data struct {
@@ -62,4 +65,40 @@ type PersonalizedSchedule struct {
 type UserPreferences struct {
 	UserID     string `json:"userId"`
 	SavedShows []int  `json:"savedShows"`
+}
+
+type User struct {
+	ID        string    `json:"id" gorm:"primaryKey"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type SavedShow struct {
+	ID        uint      `json:"id" gorm:"primaryKey"`
+	UserID    string    `json:"userId" gorm:"index:idx_user_show,unique"`
+	ShowID    int       `json:"showId" gorm:"index:idx_user_show,unique"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type UserPreferenceSettings struct {
+	ID                uint        `json:"id" gorm:"primaryKey"`
+	UserID            string      `json:"userId" gorm:"uniqueIndex"`
+	NotifyBeforeHours int         `json:"notifyBeforeHours" gorm:"default:1"`
+	PreferredLanguage string      `json:"preferredLanguage" gorm:"default:'english'"`
+	HideAdult         bool        `json:"hideAdult" gorm:"default:true"`
+	PreferredFormats  StringArray `json:"preferredFormats" gorm:"type:text[]"`
+	CreatedAt         time.Time   `json:"createdAt"`
+	UpdatedAt         time.Time   `json:"updatedAt"`
+}
+
+// StringArray is a custom type for PostgreSQL array
+type StringArray []string
+
+func (a StringArray) Value() (driver.Value, error) {
+	return a, nil
+}
+
+func (a *StringArray) Scan(value interface{}) error {
+	*a = value.([]string)
+	return nil
 }

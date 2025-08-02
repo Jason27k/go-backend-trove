@@ -1,4 +1,3 @@
-// main.go
 package main
 
 import (
@@ -7,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -15,6 +15,12 @@ import (
 )
 
 func main() {
+	// Initialize database
+	db, err := InitDatabase()
+	if err != nil {
+		log.Fatal("Failed to initialize database:", err)
+	}
+
 	// Initialize Redis client
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     getEnv("REDIS_ADDR", "localhost:6379"),
@@ -25,13 +31,14 @@ func main() {
 	// Initialize services
 	anilistClient := NewAnilistClient()
 	cacheService := NewCacheService(rdb)
-	scheduleService := NewScheduleService(anilistClient, cacheService)
+	userService := NewUserService(db)
+	scheduleService := NewScheduleService(anilistClient, cacheService, userService)
 
 	// Start the cache refresh routine
 	go scheduleService.StartDailyCacheRefresh(context.Background())
 
 	// Setup router
-	router := setupRouter(scheduleService)
+	router := setupRouter(scheduleService, userService)
 
 	// Start server
 	srv := &http.Server{
@@ -58,15 +65,21 @@ func main() {
 	}
 }
 
-func setupRouter(scheduleService *ScheduleService) *gin.Engine {
+func setupRouter(scheduleService *ScheduleService, userService *UserService) *gin.Engine {
 	router := gin.Default()
 
+	// Public endpoints
 	router.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	router.GET("/schedule/:userId", func(c *gin.Context) {
-		userID := c.Param("userId")
+	// Protected endpoints
+	protected := router.Group("/")
+	protected.Use(ClerkAuthMiddleware())
+
+	// Schedule endpoints
+	protected.GET("/schedule", func(c *gin.Context) {
+		userID := c.GetString("userID")
 		schedule, err := scheduleService.GetPersonalizedSchedule(c.Request.Context(), userID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -75,7 +88,101 @@ func setupRouter(scheduleService *ScheduleService) *gin.Engine {
 		c.JSON(http.StatusOK, schedule)
 	})
 
-	// Endpoint to manually refresh cache (useful for testing)
+	// User preference endpoints
+	protected.GET("/user/shows", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		shows, err := userService.GetSavedShows(c.Request.Context(), userID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"shows": shows})
+	})
+
+	protected.POST("/user/shows/:showId", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		showID, err := strconv.Atoi(c.Param("showId"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid show ID"})
+			return
+		}
+
+		if err := userService.SaveShow(c.Request.Context(), userID, showID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "Show saved successfully"})
+	})
+
+	protected.DELETE("/user/shows/:showId", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		showID, err := strconv.Atoi(c.Param("showId"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid show ID"})
+			return
+		}
+
+		if err := userService.RemoveShow(c.Request.Context(), userID, showID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "Show removed successfully"})
+	})
+
+	protected.POST("/user/shows/bulk", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		var request struct {
+			ShowIDs []int `json:"showIds"`
+		}
+
+		if err := c.ShouldBindJSON(&request); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+			return
+		}
+
+		if err := userService.BulkSaveShows(c.Request.Context(), userID, request.ShowIDs); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "Shows saved successfully"})
+	})
+
+	protected.GET("/user/preferences", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		settings, err := userService.GetPreferenceSettings(c.Request.Context(), userID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, settings)
+	})
+
+	protected.PUT("/user/preferences", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		var settings UserPreferenceSettings
+		if err := c.ShouldBindJSON(&settings); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+			return
+		}
+
+		if err := userService.UpdatePreferenceSettings(c.Request.Context(), userID, &settings); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "Preferences updated successfully"})
+	})
+
+	protected.GET("/user/stats", func(c *gin.Context) {
+		userID := c.GetString("userID")
+		stats, err := userService.GetUserStats(c.Request.Context(), userID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, stats)
+	})
+
+	// Admin endpoints
 	router.POST("/cache/refresh", func(c *gin.Context) {
 		err := scheduleService.RefreshCache(c.Request.Context())
 		if err != nil {

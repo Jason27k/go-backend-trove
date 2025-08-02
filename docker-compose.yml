@@ -1,6 +1,4 @@
-# docker-compose.yml
-version: "3.8"
-
+# docker-compose.yml (updated)
 services:
   app:
     build: .
@@ -8,11 +6,31 @@ services:
       - "8080:8080"
     environment:
       - REDIS_ADDR=redis:6379
+      - DB_HOST=postgres
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_NAME=schedule_service
+      - DB_PORT=5432
       - PORT=8080
     depends_on:
       - redis
+      - postgres
 
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+
+  postgres:
+    image: postgres:15-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=schedule_service
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
