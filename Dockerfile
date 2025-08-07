@@ -1,4 +1,4 @@
-# Dockerfile
+# Dockerfile (updated for Go 1.23)
 FROM golang:1.23-alpine AS builder
 
 WORKDIR /app

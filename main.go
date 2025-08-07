@@ -1,3 +1,4 @@
+// main.go (updated with Clerk integration)
 package main
 
 import (
@@ -10,11 +11,23 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/clerkinc/clerk-sdk-go/clerk"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 )
 
 func main() {
+	// Initialize Clerk client
+	clerkSecretKey := getEnv("CLERK_SECRET_KEY", "")
+	if clerkSecretKey == "" {
+		log.Fatal("CLERK_SECRET_KEY is required")
+	}
+
+	clerkClient, err := clerk.NewClient(clerkSecretKey)
+	if err != nil {
+		log.Fatal("Failed to initialize Clerk client:", err)
+	}
+
 	// Initialize database
 	db, err := InitDatabase()
 	if err != nil {
@@ -38,7 +51,7 @@ func main() {
 	go scheduleService.StartDailyCacheRefresh(context.Background())
 
 	// Setup router
-	router := setupRouter(scheduleService, userService)
+	router := setupRouter(scheduleService, userService, clerkClient)
 
 	// Start server
 	srv := &http.Server{
@@ -65,8 +78,23 @@ func main() {
 	}
 }
 
-func setupRouter(scheduleService *ScheduleService, userService *UserService) *gin.Engine {
+func setupRouter(scheduleService *ScheduleService, userService *UserService, clerkClient clerk.Client) *gin.Engine {
 	router := gin.Default()
+
+	// Add CORS middleware if needed for your frontend
+	router.Use(func(c *gin.Context) {
+		c.Writer.Header().Set("Access-Control-Allow-Origin", getEnv("FRONTEND_URL", "*"))
+		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
+
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(204)
+			return
+		}
+
+		c.Next()
+	})
 
 	// Public endpoints
 	router.GET("/health", func(c *gin.Context) {
@@ -75,7 +103,15 @@ func setupRouter(scheduleService *ScheduleService, userService *UserService) *gi
 
 	// Protected endpoints
 	protected := router.Group("/")
-	protected.Use(ClerkAuthMiddleware())
+
+	// Use development middleware if in development mode
+	if getEnv("ENVIRONMENT", "production") == "development" {
+		log.Println("Running in development mode - using DevAuthMiddleware")
+		protected.Use(DevAuthMiddleware())
+	} else {
+		log.Println("Running in production mode - using ClerkAuthMiddleware")
+		protected.Use(ClerkAuthMiddleware(clerkClient))
+	}
 
 	// Schedule endpoints
 	protected.GET("/schedule", func(c *gin.Context) {
@@ -182,8 +218,9 @@ func setupRouter(scheduleService *ScheduleService, userService *UserService) *gi
 		c.JSON(http.StatusOK, stats)
 	})
 
-	// Admin endpoints
+	// Admin endpoints (you might want to add admin check here)
 	router.POST("/cache/refresh", func(c *gin.Context) {
+		// Add admin authentication check here
 		err := scheduleService.RefreshCache(c.Request.Context())
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
